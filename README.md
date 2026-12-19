@@ -20,7 +20,7 @@
 
 - FiveM for GTAV Enhanced (early access), txAdmin
 - JavaScript (клиентские и серверные скрипты)
-- MariaDB (планируется)
+- MariaDB (oxmysql)
 
 ## Как запустить
 
