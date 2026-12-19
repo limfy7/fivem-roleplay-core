@@ -280,6 +280,15 @@ RegisterCommand('give', async (source, args) => {
 
     if (!moved) return say(source, 'Передача не выполнена, предметы остались у вас.');
 
+    // Журнал: если запись не удалась, передача уже выполнена, поэтому только логируем ошибку
+    try {
+      await db.insert_async(
+        'INSERT INTO item_log (from_id, to_id, item, amount) VALUES (?, ?, ?, ?)',
+        [me.id, target.id, itemName, amount]
+      );
+    } catch (e) {
+      console.error('[give] не удалось записать в item_log:', e);
+    }
     say(source, `Передано: ${ITEMS[itemName].label} x${amount} → ${target.first_name} ${target.last_name} (ID ${target.id}).`);
     console.log(`[give] персонаж ${me.id} -> ${target.id}: ${itemName} x${amount}`);
 
