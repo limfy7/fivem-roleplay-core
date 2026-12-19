@@ -1,0 +1,8 @@
+{
+  "name": "fivem-roleplay-core",
+  "version": "0.4.0",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -1,7 +1,8 @@
 const db = exports.oxmysql;
+const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX } = require('./lib/config');
+const { isValidName, parseIntInRange, isKnownItem } = require('./lib/validators');
+const { totalWeight, canCarry } = require('./lib/inventory');
 
-const NAME_RE = /^[A-Za-zА-Яа-яЁё]{2,20}$/;
-const AMOUNT_MAX = 1000000;
 const busy = new Set(); // игроки, у которых сейчас идёт перевод
 
 function say(source, text) {
@@ -19,6 +20,26 @@ function findOnlineByLicense(license) {
   return null;
 }
 
+async function getCharacter(source) {
+  const license = getLicense(source);
+  if (!license) return null;
+  return db.single_async(
+    'SELECT id, first_name, last_name FROM characters WHERE license = ?',
+    [license]
+  );
+}
+
+async function getInventory(characterId) {
+  const rows = await db.query_async(
+    'SELECT item, amount FROM inventory WHERE character_id = ?',
+    [characterId]
+  );
+  return rows ?? [];
+}
+
+const itemNames = () => Object.keys(ITEMS).join(', ');
+
+// ===== Персонаж =====
 RegisterCommand('register', async (source, args) => {
   if (source === 0) return;
 
@@ -26,7 +47,7 @@ RegisterCommand('register', async (source, args) => {
   if (!license) return say(source, 'Не удалось определить ваш аккаунт.');
 
   const [firstName, lastName] = args;
-  if (!NAME_RE.test(firstName ?? '') || !NAME_RE.test(lastName ?? '')) {
+  if (!isValidName(firstName) || !isValidName(lastName)) {
     return say(source, 'Использование: /register Имя Фамилия (только буквы, 2-20 символов)');
   }
 
@@ -62,6 +83,7 @@ RegisterCommand('char', async (source) => {
   say(source, `ID ${c.id} | ${c.first_name} ${c.last_name} | Наличные: $${c.cash} | Банк: $${c.bank}`);
 }, false);
 
+// ===== Банк =====
 RegisterCommand('pay', async (source, args) => {
   if (source === 0) return;
   if (busy.has(source)) return say(source, 'Подождите, предыдущая операция ещё выполняется.');
@@ -71,10 +93,9 @@ RegisterCommand('pay', async (source, args) => {
     const license = getLicense(source);
     if (!license) return say(source, 'Не удалось определить ваш аккаунт.');
 
-    const targetId = Number(args[0]);
-    const amount = Number(args[1]);
-    if (!Number.isInteger(targetId) || targetId <= 0 ||
-        !Number.isInteger(amount) || amount <= 0 || amount > AMOUNT_MAX) {
+    const targetId = parseIntInRange(args[0], 1, 4294967295);
+    const amount = parseIntInRange(args[1], 1, AMOUNT_MAX);
+    if (targetId === null || amount === null) {
       return say(source, `Использование: /pay ID_персонажа сумма (целое число от 1 до ${AMOUNT_MAX})`);
     }
 
@@ -113,39 +134,7 @@ RegisterCommand('pay', async (source, args) => {
   }
 }, false);
 
-console.log('[fivem-roleplay-core] ресурс запущен');
 // ===== Инвентарь =====
-const ITEMS = {
-  water:   { label: 'Бутылка воды', weight: 500 },
-  bread:   { label: 'Хлеб',         weight: 300 },
-  bandage: { label: 'Бинт',         weight: 100 },
-};
-const MAX_WEIGHT = 30000; // граммы (30 кг)
-const MAX_STACK = 100;    // сколько штук можно выдать за раз
-
-const itemNames = () => Object.keys(ITEMS).join(', ');
-
-async function getCharacter(source) {
-  const license = getLicense(source);
-  if (!license) return null;
-  return db.single_async(
-    'SELECT id, first_name, last_name FROM characters WHERE license = ?',
-    [license]
-  );
-}
-
-async function getInventory(characterId) {
-  const rows = await db.query_async(
-    'SELECT item, amount FROM inventory WHERE character_id = ?',
-    [characterId]
-  );
-  return rows ?? [];
-}
-
-function totalWeight(rows) {
-  return rows.reduce((sum, r) => sum + (ITEMS[r.item]?.weight ?? 0) * r.amount, 0);
-}
-
 RegisterCommand('inv', async (source) => {
   if (source === 0) return;
 
@@ -156,20 +145,18 @@ RegisterCommand('inv', async (source) => {
   if (rows.length === 0) return say(source, `Инвентарь пуст (0/${MAX_WEIGHT / 1000} кг).`);
 
   const list = rows.map((r) => `${ITEMS[r.item]?.label ?? r.item} x${r.amount}`).join(', ');
-  say(source, `${list} | Вес: ${(totalWeight(rows) / 1000).toFixed(1)}/${MAX_WEIGHT / 1000} кг`);
+  say(source, `${list} | Вес: ${(totalWeight(rows, ITEMS) / 1000).toFixed(1)}/${MAX_WEIGHT / 1000} кг`);
 }, false);
 
 // Только для админов (restricted = true): работает и из консоли сервера
 RegisterCommand('giveitem', async (source, args) => {
   const reply = (text) => (source === 0 ? console.log(text) : say(source, text));
 
-  const charId = Number(args[0]);
+  const charId = parseIntInRange(args[0], 1, 4294967295);
   const itemName = args[1];
-  const amount = Number(args[2]);
+  const amount = parseIntInRange(args[2], 1, MAX_STACK);
 
-  if (!Number.isInteger(charId) || charId <= 0 ||
-      typeof itemName !== 'string' || !Object.hasOwn(ITEMS, itemName) ||
-      !Number.isInteger(amount) || amount <= 0 || amount > MAX_STACK) {
+  if (charId === null || !isKnownItem(ITEMS, itemName) || amount === null) {
     return reply(`Использование: /giveitem ID_персонажа предмет количество (1-${MAX_STACK}). Предметы: ${itemNames()}`);
   }
 
@@ -178,7 +165,7 @@ RegisterCommand('giveitem', async (source, args) => {
     if (!target) return reply('Персонаж не найден.');
 
     const rows = await getInventory(charId);
-    if (totalWeight(rows) + ITEMS[itemName].weight * amount > MAX_WEIGHT) {
+    if (!canCarry(rows, ITEMS, itemName, amount, MAX_WEIGHT)) {
       return reply('Превышен лимит веса инвентаря.');
     }
 
@@ -198,7 +185,7 @@ RegisterCommand('use', async (source, args) => {
   if (source === 0) return;
 
   const itemName = args[0];
-  if (typeof itemName !== 'string' || !Object.hasOwn(ITEMS, itemName)) {
+  if (!isKnownItem(ITEMS, itemName)) {
     return say(source, `Использование: /use предмет (${itemNames()})`);
   }
 
@@ -223,3 +210,5 @@ RegisterCommand('use', async (source, args) => {
     say(source, 'Ошибка сервера.');
   }
 }, false);
+
+console.log('[fivem-roleplay-core] ресурс запущен');
