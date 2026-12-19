@@ -1,7 +1,7 @@
 const db = exports.oxmysql;
 const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX } = require('./lib/config');
 const { isValidName, parseIntInRange, isKnownItem } = require('./lib/validators');
-const { totalWeight, canCarry } = require('./lib/inventory');
+const { totalWeight, canCarry, checkTransfer } = require('./lib/inventory');
 
 const busy = new Set(); // игроки, у которых сейчас идёт перевод
 
@@ -212,3 +212,87 @@ RegisterCommand('use', async (source, args) => {
 }, false);
 
 console.log('[fivem-roleplay-core] ресурс запущен');
+// ===== Передача предметов =====
+const lockedChars = new Set(); // персонажи, которые участвуют в передаче прямо сейчас
+
+const GIVE_ERRORS = {
+  self: 'Нельзя передавать предметы самому себе.',
+  unknown_item: 'Неизвестный предмет.',
+  not_enough: 'У вас нет столько предметов.',
+  too_heavy: 'У получателя не хватит места по весу.',
+};
+
+RegisterCommand('give', async (source, args) => {
+  if (source === 0) return;
+
+  const targetId = parseIntInRange(args[0], 1, 4294967295);
+  const itemName = args[1];
+  const amount = parseIntInRange(args[2], 1, MAX_STACK);
+  if (targetId === null || !isKnownItem(ITEMS, itemName) || amount === null) {
+    return say(source, `Использование: /give ID_персонажа предмет количество (1-${MAX_STACK}). Предметы: ${itemNames()}`);
+  }
+
+  let lockedIds = [];
+  try {
+    const me = await getCharacter(source);
+    if (!me) return say(source, 'Сначала зарегистрируйтесь: /register Имя Фамилия');
+
+    const target = await db.single_async(
+      'SELECT id, first_name, last_name, license FROM characters WHERE id = ?',
+      [targetId]
+    );
+    if (!target) return say(source, 'Персонаж с таким ID не найден.');
+
+    // Проверка и захват без await между ними: два запроса не пролезут одновременно
+    if (lockedChars.has(me.id) || lockedChars.has(target.id)) {
+      return say(source, 'Подождите, предыдущая операция ещё выполняется.');
+    }
+    lockedIds = [me.id, target.id];
+    lockedIds.forEach((id) => lockedChars.add(id));
+
+    const [sourceRows, targetRows] = await Promise.all([
+      getInventory(me.id),
+      getInventory(target.id),
+    ]);
+    const check = checkTransfer({
+      fromId: me.id, toId: target.id, itemName, amount,
+      sourceRows, targetRows, items: ITEMS, maxWeight: MAX_WEIGHT,
+    });
+    if (!check.ok) return say(source, GIVE_ERRORS[check.reason]);
+
+    // Строка получателя нужна заранее, чтобы перенос был одним запросом
+    await db.insert_async(
+      'INSERT IGNORE INTO inventory (character_id, item, amount) VALUES (?, ?, 0)',
+      [target.id, itemName]
+    );
+
+    // Перенос одним атомарным запросом: если у отправителя не хватает, ничего не изменится
+    const moved = await db.update_async(
+      'UPDATE inventory AS src JOIN inventory AS dst ON dst.item = src.item ' +
+      'SET src.amount = src.amount - ?, dst.amount = dst.amount + ? ' +
+      'WHERE src.character_id = ? AND dst.character_id = ? AND src.item = ? AND src.amount >= ?',
+      [amount, amount, me.id, target.id, itemName, amount]
+    );
+
+    // Убираем пустые строки (у отправителя после передачи всего, у получателя после неудачи)
+    await db.update_async(
+      'DELETE FROM inventory WHERE character_id IN (?, ?) AND item = ? AND amount = 0',
+      [me.id, target.id, itemName]
+    );
+
+    if (!moved) return say(source, 'Передача не выполнена, предметы остались у вас.');
+
+    say(source, `Передано: ${ITEMS[itemName].label} x${amount} → ${target.first_name} ${target.last_name} (ID ${target.id}).`);
+    console.log(`[give] персонаж ${me.id} -> ${target.id}: ${itemName} x${amount}`);
+
+    const targetSrc = findOnlineByLicense(target.license);
+    if (targetSrc !== null) {
+      say(targetSrc, `Вам передали ${ITEMS[itemName].label} x${amount} от ${me.first_name} ${me.last_name}.`);
+    }
+  } catch (e) {
+    console.error('[give] ошибка:', e);
+    say(source, 'Ошибка сервера. Попробуйте позже.');
+  } finally {
+    lockedIds.forEach((id) => lockedChars.delete(id));
+  }
+}, false);
