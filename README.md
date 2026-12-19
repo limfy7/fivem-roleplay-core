@@ -1,5 +1,6 @@
 # fivem-roleplay-core
 
+![Tests](https://github.com/limfy7/fivem-roleplay-core/actions/workflows/tests.yml/badge.svg)
 Учебный проект: серверная часть GTA V RP на FiveM (Enhanced) на JavaScript.
 Цель: шаг за шагом собрать ядро RP-режима, чтобы разобраться в клиент-серверной
 архитектуре FiveM, работе с MariaDB и безопасной обработке данных игроков.
@@ -16,6 +17,7 @@
 | Банк и переводы | готово |
 | Инвентарь | готово |
 | Передача предметов между игроками | готово |
+| Журнал передач предметов | готово |
 
 ## Стек
 
@@ -34,7 +36,7 @@
    GRANT ALL PRIVILEGES ON fivem_rp.* TO 'fivem'@'localhost';
    ```
 
-3. Выполнить SQL-файлы из папки `sql/` в базе `fivem_rp`: сначала `characters.sql`, затем `bank_log.sql` и `inventory.sql` (они ссылаются на `characters`).
+3. Выполнить SQL-файлы из папки `sql/` в базе `fivem_rp`: сначала `characters.sql`, затем `bank_log.sql`, `inventory.sql` и `item_log.sql` (они ссылаются на `characters`).
 4. Скачать ресурс `oxmysql` (раздел Releases репозитория overextended/oxmysql) и положить в `resources/` сервера.
 5. Скопировать папку проекта в `resources/` сервера.
 6. Добавить в `server.cfg` (строка с `set` должна стоять выше всех `ensure`):
@@ -96,3 +98,5 @@ node --test
 
 Задачи я ставлю сам, проверяю результат
 в игре и разбираюсь в каждом решении.
+
+[def]: https://github.com/limfy7/fivem-roleplay-core/actions/workflows/tests.yml/badge.svg
