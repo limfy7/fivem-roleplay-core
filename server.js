@@ -114,3 +114,112 @@ RegisterCommand('pay', async (source, args) => {
 }, false);
 
 console.log('[fivem-roleplay-core] ресурс запущен');
+// ===== Инвентарь =====
+const ITEMS = {
+  water:   { label: 'Бутылка воды', weight: 500 },
+  bread:   { label: 'Хлеб',         weight: 300 },
+  bandage: { label: 'Бинт',         weight: 100 },
+};
+const MAX_WEIGHT = 30000; // граммы (30 кг)
+const MAX_STACK = 100;    // сколько штук можно выдать за раз
+
+const itemNames = () => Object.keys(ITEMS).join(', ');
+
+async function getCharacter(source) {
+  const license = getLicense(source);
+  if (!license) return null;
+  return db.single_async(
+    'SELECT id, first_name, last_name FROM characters WHERE license = ?',
+    [license]
+  );
+}
+
+async function getInventory(characterId) {
+  const rows = await db.query_async(
+    'SELECT item, amount FROM inventory WHERE character_id = ?',
+    [characterId]
+  );
+  return rows ?? [];
+}
+
+function totalWeight(rows) {
+  return rows.reduce((sum, r) => sum + (ITEMS[r.item]?.weight ?? 0) * r.amount, 0);
+}
+
+RegisterCommand('inv', async (source) => {
+  if (source === 0) return;
+
+  const char = await getCharacter(source);
+  if (!char) return say(source, 'Сначала зарегистрируйтесь: /register Имя Фамилия');
+
+  const rows = await getInventory(char.id);
+  if (rows.length === 0) return say(source, `Инвентарь пуст (0/${MAX_WEIGHT / 1000} кг).`);
+
+  const list = rows.map((r) => `${ITEMS[r.item]?.label ?? r.item} x${r.amount}`).join(', ');
+  say(source, `${list} | Вес: ${(totalWeight(rows) / 1000).toFixed(1)}/${MAX_WEIGHT / 1000} кг`);
+}, false);
+
+// Только для админов (restricted = true): работает и из консоли сервера
+RegisterCommand('giveitem', async (source, args) => {
+  const reply = (text) => (source === 0 ? console.log(text) : say(source, text));
+
+  const charId = Number(args[0]);
+  const itemName = args[1];
+  const amount = Number(args[2]);
+
+  if (!Number.isInteger(charId) || charId <= 0 ||
+      typeof itemName !== 'string' || !Object.hasOwn(ITEMS, itemName) ||
+      !Number.isInteger(amount) || amount <= 0 || amount > MAX_STACK) {
+    return reply(`Использование: /giveitem ID_персонажа предмет количество (1-${MAX_STACK}). Предметы: ${itemNames()}`);
+  }
+
+  try {
+    const target = await db.single_async('SELECT id FROM characters WHERE id = ?', [charId]);
+    if (!target) return reply('Персонаж не найден.');
+
+    const rows = await getInventory(charId);
+    if (totalWeight(rows) + ITEMS[itemName].weight * amount > MAX_WEIGHT) {
+      return reply('Превышен лимит веса инвентаря.');
+    }
+
+    await db.insert_async(
+      'INSERT INTO inventory (character_id, item, amount) VALUES (?, ?, ?) ' +
+      'ON DUPLICATE KEY UPDATE amount = amount + ?',
+      [charId, itemName, amount, amount]
+    );
+    reply(`Выдано: ${ITEMS[itemName].label} x${amount} (персонаж ${charId}).`);
+  } catch (e) {
+    console.error('[giveitem] ошибка:', e);
+    reply('Ошибка сервера.');
+  }
+}, true);
+
+RegisterCommand('use', async (source, args) => {
+  if (source === 0) return;
+
+  const itemName = args[0];
+  if (typeof itemName !== 'string' || !Object.hasOwn(ITEMS, itemName)) {
+    return say(source, `Использование: /use предмет (${itemNames()})`);
+  }
+
+  try {
+    const char = await getCharacter(source);
+    if (!char) return say(source, 'Сначала зарегистрируйтесь: /register Имя Фамилия');
+
+    // Один условный запрос: списывает 1 шт., только если она есть
+    const affected = await db.update_async(
+      'UPDATE inventory SET amount = amount - 1 WHERE character_id = ? AND item = ? AND amount >= 1',
+      [char.id, itemName]
+    );
+    if (!affected) return say(source, 'У вас нет такого предмета.');
+
+    await db.update_async(
+      'DELETE FROM inventory WHERE character_id = ? AND item = ? AND amount = 0',
+      [char.id, itemName]
+    );
+    say(source, `Использовано: ${ITEMS[itemName].label}.`);
+  } catch (e) {
+    console.error('[use] ошибка:', e);
+    say(source, 'Ошибка сервера.');
+  }
+}, false);
