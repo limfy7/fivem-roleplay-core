@@ -1,0 +1,1 @@
+console.log('[fivem-roleplay-core] ресурс запущен');
