@@ -3,7 +3,8 @@ const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX } = require('./lib/config');
 const { isValidName, parseIntInRange, isKnownItem } = require('./lib/validators');
 const { totalWeight, canCarry, checkTransfer } = require('./lib/inventory');
 
-const busy = new Set(); // игроки, у которых сейчас идёт перевод
+const busy = new Set(); // игроки, у которых сейчас идёт перевод денег
+const lockedChars = new Set(); // персонажи, которые участвуют в передаче предметов
 
 function say(source, text) {
   emitNet('chat:addMessage', source, { args: ['[RP]', text] });
@@ -211,10 +212,7 @@ RegisterCommand('use', async (source, args) => {
   }
 }, false);
 
-console.log('[fivem-roleplay-core] ресурс запущен');
 // ===== Передача предметов =====
-const lockedChars = new Set(); // персонажи, которые участвуют в передаче прямо сейчас
-
 const GIVE_ERRORS = {
   self: 'Нельзя передавать предметы самому себе.',
   unknown_item: 'Неизвестный предмет.',
@@ -296,3 +294,5 @@ RegisterCommand('give', async (source, args) => {
     lockedIds.forEach((id) => lockedChars.delete(id));
   }
 }, false);
+
+console.log('[fivem-roleplay-core] ресурс запущен');
