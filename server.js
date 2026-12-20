@@ -1,8 +1,9 @@
 const db = exports.oxmysql;
-const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX, GRID_COLS, GRID_ROWS } = require('./lib/config');
+const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX, GRID_COLS, GRID_ROWS, WORLD_TTL_MIN } = require('./lib/config');
 const { isValidName, parseIntInRange, isKnownItem } = require('./lib/validators');
 const { totalWeight, canCarry, checkTransfer } = require('./lib/inventory');
-const { layoutItems, planMove } = require('./lib/grid');
+const { layoutItems, planMove, hasRoomFor } = require('./lib/grid');
+const { canPickup } = require('./lib/world');
 
 const busy = new Set(); // игроки, у которых сейчас идёт перевод денег
 const lockedChars = new Set(); // персонажи, которые участвуют в передаче предметов
@@ -377,4 +378,180 @@ onNet('rp:inv:move', async (itemName, x, y) => {
     if (lockedId !== null) lockedChars.delete(lockedId);
   }
 });
+
+// ===== Предметы в мире =====
+const worldItems = new Map(); // id -> { id, item, label, amount, x, y, z }
+const lockedWorld = new Set(); // предметы, которые прямо сейчас поднимают или удаляют
+
+function toWorldView(row) {
+  return {
+    id: row.id, item: row.item, label: ITEMS[row.item]?.label ?? row.item,
+    amount: row.amount, x: row.x, y: row.y, z: row.z,
+  };
+}
+
+// Позицию игрока определяет сервер, клиенту в этом не доверяем
+function getPlayerPos(src) {
+  const ped = GetPlayerPed(src);
+  if (!ped || ped === 0) return null;
+  const [x, y, z] = GetEntityCoords(ped);
+  return { x, y, z };
+}
+
+async function loadWorldItems() {
+  const rows = await db.query_async('SELECT id, item, amount, x, y, z FROM world_items');
+  for (const r of rows ?? []) {
+    if (Object.hasOwn(ITEMS, r.item)) worldItems.set(r.id, toWorldView(r));
+  }
+  console.log(`[world] загружено предметов в мире: ${worldItems.size}`);
+}
+loadWorldItems().catch((e) => console.error('[world] не удалось загрузить предметы:', e));
+
+// Клиент при входе просит текущий список предметов
+onNet('rp:world:request', () => {
+  emitNet('rp:world:sync', source, [...worldItems.values()]);
+});
+
+// Возвращает текст для игрока. Использоваться будет и командой /drop, и меню интерфейса.
+async function dropItem(src, itemName, amount) {
+  const char = await getCharacter(src);
+  if (!char) return 'Сначала зарегистрируйтесь: /register Имя Фамилия';
+  if (lockedChars.has(char.id)) return 'Подождите, предыдущая операция ещё выполняется.';
+
+  lockedChars.add(char.id);
+  try {
+    const pos = getPlayerPos(src);
+    if (!pos) return 'Не удалось определить вашу позицию.';
+
+    const rows = await getInventory(char.id);
+    const have = rows.find((r) => r.item === itemName)?.amount ?? 0;
+    if (have < amount) return 'У вас нет столько предметов.';
+
+    // Списание и появление предмета в мире: либо оба действия, либо ни одного.
+    // Если предмета вдруг не хватит, вычитание из UNSIGNED-колонки даст ошибку и транзакция откатится.
+    const ok = await db.transaction_async([
+      {
+        query: 'UPDATE inventory SET amount = amount - ? WHERE character_id = ? AND item = ?',
+        values: [amount, char.id, itemName],
+      },
+      {
+        query: 'INSERT INTO world_items (item, amount, x, y, z, dropped_by) VALUES (?, ?, ?, ?, ?, ?)',
+        values: [itemName, amount, pos.x, pos.y, pos.z - 0.95, char.id],
+      },
+    ]);
+    if (!ok) return 'Не удалось выбросить предмет.';
+
+    await db.update_async(
+      'DELETE FROM inventory WHERE character_id = ? AND item = ? AND amount = 0',
+      [char.id, itemName]
+    );
+
+    // Узнаём id нового предмета: персонаж заблокирован, поэтому последняя его запись и есть наша
+    const row = await db.single_async(
+      'SELECT id, item, amount, x, y, z FROM world_items WHERE dropped_by = ? ORDER BY id DESC LIMIT 1',
+      [char.id]
+    );
+    if (row) {
+      const view = toWorldView(row);
+      worldItems.set(view.id, view);
+      emitNet('rp:world:add', -1, view);
+    }
+
+    console.log(`[drop] персонаж ${char.id}: ${itemName} x${amount}`);
+    return `Выброшено: ${ITEMS[itemName].label} x${amount}.`;
+  } finally {
+    lockedChars.delete(char.id);
+  }
+}
+
+RegisterCommand('drop', async (source, args) => {
+  if (source === 0) return;
+
+  const itemName = args[0];
+  const amount = parseIntInRange(args[1] ?? '1', 1, MAX_STACK);
+  if (!isKnownItem(ITEMS, itemName) || amount === null) {
+    return say(source, `Использование: /drop предмет [количество] (1-${MAX_STACK}). Предметы: ${itemNames()}`);
+  }
+
+  try {
+    say(source, await dropItem(source, itemName, amount));
+  } catch (e) {
+    console.error('[drop] ошибка:', e);
+    say(source, 'Ошибка сервера. Попробуйте позже.');
+  }
+}, false);
+
+// Игрок нажал E рядом с предметом
+onNet('rp:world:pickup', async (worldId) => {
+  const src = source;
+  const id = parseIntInRange(worldId, 1, 4294967295);
+  if (id === null) return;
+
+  // Блокируем предмет сразу, без await между проверкой и захватом: два игрока одновременно не пройдут
+  if (lockedWorld.has(id)) return;
+  lockedWorld.add(id);
+  let lockedCharId = null;
+
+  try {
+    const w = worldItems.get(id);
+    if (!w) return say(src, 'Этот предмет уже кто-то поднял.');
+
+    const char = await getCharacter(src);
+    if (!char) return;
+    if (lockedChars.has(char.id)) return;
+    lockedCharId = char.id;
+    lockedChars.add(lockedCharId);
+
+    if (!canPickup(getPlayerPos(src), w)) return say(src, 'Вы слишком далеко от предмета.');
+
+    const rows = await getInventory(char.id);
+    if (!canCarry(rows, ITEMS, w.item, w.amount, MAX_WEIGHT)) return say(src, 'Слишком тяжело: не хватает места по весу.');
+    if (!hasRoomFor(rows, ITEMS, GRID_COLS, GRID_ROWS, w.item)) return say(src, 'В инвентаре нет свободных клеток.');
+
+    // Предмет попадает в инвентарь и исчезает из мира одной транзакцией
+    const ok = await db.transaction_async([
+      {
+        query: 'INSERT INTO inventory (character_id, item, amount) VALUES (?, ?, ?) ' +
+               'ON DUPLICATE KEY UPDATE amount = amount + ?',
+        values: [char.id, w.item, w.amount, w.amount],
+      },
+      { query: 'DELETE FROM world_items WHERE id = ?', values: [id] },
+    ]);
+    if (!ok) return say(src, 'Не удалось поднять предмет.');
+
+    worldItems.delete(id);
+    emitNet('rp:world:remove', -1, id);
+    console.log(`[pickup] персонаж ${char.id}: ${w.item} x${w.amount}`);
+    say(src, `Подобрано: ${w.label} x${w.amount}.`);
+  } catch (e) {
+    console.error('[pickup] ошибка:', e);
+    say(src, 'Ошибка сервера. Попробуйте позже.');
+  } finally {
+    lockedWorld.delete(id);
+    if (lockedCharId !== null) lockedChars.delete(lockedCharId);
+  }
+});
+
+// Раз в 5 минут убираем предметы, пролежавшие дольше WORLD_TTL_MIN минут
+setInterval(async () => {
+  try {
+    const expired = await db.query_async(
+      'SELECT id FROM world_items WHERE created_at < NOW() - INTERVAL ? MINUTE',
+      [WORLD_TTL_MIN]
+    );
+    for (const { id } of expired ?? []) {
+      if (lockedWorld.has(id)) continue; // его как раз поднимают
+      lockedWorld.add(id);
+      try {
+        await db.update_async('DELETE FROM world_items WHERE id = ?', [id]);
+        worldItems.delete(id);
+        emitNet('rp:world:remove', -1, id);
+      } finally {
+        lockedWorld.delete(id);
+      }
+    }
+  } catch (e) {
+    console.error('[world] ошибка очистки:', e);
+  }
+}, 5 * 60 * 1000);
 console.log('[fivem-roleplay-core] ресурс запущен');

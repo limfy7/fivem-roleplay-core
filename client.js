@@ -80,3 +80,57 @@ on('__cfx_nui:close', (_data, cb) => {
 on('onResourceStop', (name) => {
   if (name === GetCurrentResourceName()) SetNuiFocus(false, false);
 });
+
+// ===== Предметы в мире =====
+const PICKUP_RANGE = 2.0; // чуть строже серверных 2.5, чтобы подсказка не врала
+const SEE_RANGE = 25.0;
+let worldItems = [];
+let nearby = [];
+let lastPickup = 0;
+
+on('onClientResourceStart', (name) => {
+  if (name === GetCurrentResourceName()) emitNet('rp:world:request');
+});
+
+onNet('rp:world:sync', (list) => { worldItems = Array.isArray(list) ? list : []; });
+onNet('rp:world:add', (w) => {
+  if (!worldItems.some((x) => x.id === w.id)) worldItems.push(w);
+});
+onNet('rp:world:remove', (id) => { worldItems = worldItems.filter((w) => w.id !== id); });
+
+const dist3 = (ax, ay, az, bx, by, bz) => Math.hypot(ax - bx, ay - by, az - bz);
+
+function showHelp(text) {
+  BeginTextCommandDisplayHelp('STRING');
+  AddTextComponentSubstringPlayerName(text);
+  EndTextCommandDisplayHelp(0, false, true, -1);
+}
+
+// Раз в полсекунды выбираем предметы поблизости, чтобы не считать расстояния каждый кадр для всех
+setInterval(() => {
+  const [px, py, pz] = GetEntityCoords(PlayerPedId(), true);
+  nearby = worldItems.filter((w) => dist3(px, py, pz, w.x, w.y, w.z) <= SEE_RANGE);
+}, 500);
+
+setTick(() => {
+  if (nearby.length === 0 || invOpen) return;
+
+  const [px, py, pz] = GetEntityCoords(PlayerPedId(), true);
+  let closest = null;
+  let best = Infinity;
+
+  for (const w of nearby) {
+    DrawMarker(2, w.x, w.y, w.z + 0.6, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0,
+      0.25, 0.25, 0.25, 255, 200, 40, 180, true, true, 2, false, null, null, false);
+    const d = dist3(px, py, pz, w.x, w.y, w.z);
+    if (d < best) { best = d; closest = w; }
+  }
+
+  if (closest && best <= PICKUP_RANGE) {
+    showHelp(`Нажмите ~INPUT_PICKUP~, чтобы поднять: ${closest.label} x${closest.amount}`);
+    if (IsControlJustReleased(0, 38) && Date.now() - lastPickup > 500) {
+      lastPickup = Date.now();
+      emitNet('rp:world:pickup', closest.id); // решение за сервером
+    }
+  }
+});

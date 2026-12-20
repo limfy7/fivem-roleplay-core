@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createGrid, fits, occupy, findFreeSpot, layoutItems, planMove } = require('../lib/grid');
+const { createGrid, fits, occupy, findFreeSpot, layoutItems, planMove, hasRoomFor } = require('../lib/grid');
 const { ITEMS } = require('../lib/config');
 
 test('fits: границы сетки', () => {
@@ -116,4 +116,18 @@ test('planMove: мусорные координаты', () => {
   for (const bad of [NaN, 1.5, '3', null, undefined, Infinity]) {
     assert.equal(planMove(base, ITEMS, 10, 6, 'bread', bad, 0).reason, 'bad_position');
   }
+});
+
+test('hasRoomFor: на пустой сетке место есть', () => {
+  assert.equal(hasRoomFor([], ITEMS, 10, 6, 'water'), true);
+});
+
+test('hasRoomFor: стопка уже есть, новое место не нужно', () => {
+  const rows = [{ item: 'bread', amount: 1 }];
+  assert.equal(hasRoomFor(rows, ITEMS, 1, 1, 'bread'), true);
+});
+
+test('hasRoomFor: сетка заполнена, нового предмета нет места', () => {
+  const rows = [{ item: 'bread', amount: 1 }];
+  assert.equal(hasRoomFor(rows, ITEMS, 1, 1, 'bandage'), false);
 });
