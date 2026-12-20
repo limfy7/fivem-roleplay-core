@@ -1,0 +1,29 @@
+services:
+  db:
+    image: mariadb:lts
+    container_name: fivem-rp-db
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?задайте DB_ROOT_PASSWORD в файле .env}
+      MARIADB_DATABASE: ${DB_NAME:-fivem_rp}
+      MARIADB_USER: ${DB_USER:-fivem}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?задайте DB_PASSWORD в файле .env}
+    ports:
+      # Только с этого компьютера: база не должна быть видна из сети
+      - "127.0.0.1:${DB_PORT:-3307}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+      # Скрипты выполняются при первом создании базы, строго по номерам
+      - ./sql/characters.sql:/docker-entrypoint-initdb.d/01_characters.sql:ro
+      - ./sql/bank_log.sql:/docker-entrypoint-initdb.d/02_bank_log.sql:ro
+      - ./sql/inventory.sql:/docker-entrypoint-initdb.d/03_inventory.sql:ro
+      - ./sql/item_log.sql:/docker-entrypoint-initdb.d/04_item_log.sql:ro
+      - ./sql/world_items.sql:/docker-entrypoint-initdb.d/05_world_items.sql:ro
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  db_data:
