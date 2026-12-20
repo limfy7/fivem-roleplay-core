@@ -1,7 +1,8 @@
 const db = exports.oxmysql;
-const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX } = require('./lib/config');
+const { ITEMS, MAX_WEIGHT, MAX_STACK, AMOUNT_MAX, GRID_COLS, GRID_ROWS } = require('./lib/config');
 const { isValidName, parseIntInRange, isKnownItem } = require('./lib/validators');
 const { totalWeight, canCarry, checkTransfer } = require('./lib/inventory');
+const { layoutItems, planMove } = require('./lib/grid');
 
 const busy = new Set(); // игроки, у которых сейчас идёт перевод денег
 const lockedChars = new Set(); // персонажи, которые участвуют в передаче предметов
@@ -32,7 +33,7 @@ async function getCharacter(source) {
 
 async function getInventory(characterId) {
   const rows = await db.query_async(
-    'SELECT item, amount FROM inventory WHERE character_id = ?',
+    'SELECT item, amount, pos_x, pos_y FROM inventory WHERE character_id = ?',
     [characterId]
   );
   return rows ?? [];
@@ -304,4 +305,76 @@ RegisterCommand('give', async (source, args) => {
   }
 }, false);
 
+// ===== Интерфейс инвентаря =====
+const MOVE_ERRORS = {
+  unknown_item: 'Неизвестный предмет.',
+  not_placed: 'Этого предмета нет на сетке.',
+  bad_position: 'Некорректная позиция.',
+  blocked: 'Сюда предмет не помещается.',
+};
+
+async function buildInventoryView(characterId) {
+  const rows = await getInventory(characterId);
+  const { placed, overflow } = layoutItems(rows, ITEMS, GRID_COLS, GRID_ROWS);
+  return {
+    cols: GRID_COLS,
+    rows: GRID_ROWS,
+    items: placed,
+    overflow: overflow.length,
+    weight: totalWeight(rows, ITEMS),
+    maxWeight: MAX_WEIGHT,
+  };
+}
+
+// Клиент только просит открыть окно. Что показывать, решает сервер по своему источнику (source).
+onNet('rp:inv:open', async () => {
+  const src = source; // сохраняем сразу: после await глобальный source может измениться
+
+  try {
+    const char = await getCharacter(src);
+    if (!char) return say(src, 'Сначала зарегистрируйтесь: /register Имя Фамилия');
+    emitNet('rp:inv:data', src, await buildInventoryView(char.id));
+  } catch (e) {
+    console.error('[inventory] ошибка:', e);
+    say(src, 'Ошибка сервера. Попробуйте позже.');
+  }
+});
+
+// Игрок просит перенести предмет. Всё проверяет сервер, позиции из интерфейса не доверенные.
+onNet('rp:inv:move', async (itemName, x, y) => {
+  const src = source;
+  let lockedId = null;
+
+  try {
+    const char = await getCharacter(src);
+    if (!char) return;
+    if (lockedChars.has(char.id)) return; // идёт другая операция с этим инвентарём
+    lockedId = char.id;
+    lockedChars.add(lockedId);
+
+    const rows = await getInventory(char.id);
+    const plan = planMove(rows, ITEMS, GRID_COLS, GRID_ROWS, itemName, x, y);
+
+    if (!plan.ok) {
+      // Отказ: возвращаем окну актуальную раскладку, предмет «отскочит» на место
+      return emitNet('rp:inv:update', src, await buildInventoryView(char.id),
+        MOVE_ERRORS[plan.reason] ?? 'Нельзя положить сюда.');
+    }
+
+    // Сохраняем позиции всех предметов одной транзакцией
+    const ok = await db.transaction_async(plan.placed.map((p) => ({
+      query: 'UPDATE inventory SET pos_x = ?, pos_y = ? WHERE character_id = ? AND item = ?',
+      values: [p.x, p.y, char.id, p.item],
+    })));
+    if (!ok) {
+      return emitNet('rp:inv:update', src, await buildInventoryView(char.id), 'Не удалось сохранить позицию.');
+    }
+
+    emitNet('rp:inv:update', src, await buildInventoryView(char.id));
+  } catch (e) {
+    console.error('[inventory] ошибка переноса:', e);
+  } finally {
+    if (lockedId !== null) lockedChars.delete(lockedId);
+  }
+});
 console.log('[fivem-roleplay-core] ресурс запущен');
