@@ -6,7 +6,7 @@ const { layoutItems, planMove, hasRoomFor } = require('./lib/grid');
 const { canPickup } = require('./lib/world');
 
 const busy = new Set(); // игроки, у которых сейчас идёт перевод денег
-const lockedChars = new Set(); // персонажи, которые участвуют в передаче предметов
+const lockedChars = new Set(); // персонажи, которые участвуют в операции с предметами
 
 function say(source, text) {
   emitNet('chat:addMessage', source, { args: ['[RP]', text] });
@@ -184,6 +184,25 @@ RegisterCommand('giveitem', async (source, args) => {
   }
 }, true);
 
+// Использование предмета. Возвращает текст для игрока. Вызывается и командой, и меню интерфейса.
+async function useItem(src, itemName) {
+  const char = await getCharacter(src);
+  if (!char) return 'Сначала зарегистрируйтесь: /register Имя Фамилия';
+
+  // Один условный запрос: списывает 1 шт., только если она есть
+  const affected = await db.update_async(
+    'UPDATE inventory SET amount = amount - 1 WHERE character_id = ? AND item = ? AND amount >= 1',
+    [char.id, itemName]
+  );
+  if (!affected) return 'У вас нет такого предмета.';
+
+  await db.update_async(
+    'DELETE FROM inventory WHERE character_id = ? AND item = ? AND amount = 0',
+    [char.id, itemName]
+  );
+  return `Использовано: ${ITEMS[itemName].label}.`;
+}
+
 RegisterCommand('use', async (source, args) => {
   if (source === 0) return;
 
@@ -193,21 +212,7 @@ RegisterCommand('use', async (source, args) => {
   }
 
   try {
-    const char = await getCharacter(source);
-    if (!char) return say(source, 'Сначала зарегистрируйтесь: /register Имя Фамилия');
-
-    // Один условный запрос: списывает 1 шт., только если она есть
-    const affected = await db.update_async(
-      'UPDATE inventory SET amount = amount - 1 WHERE character_id = ? AND item = ? AND amount >= 1',
-      [char.id, itemName]
-    );
-    if (!affected) return say(source, 'У вас нет такого предмета.');
-
-    await db.update_async(
-      'DELETE FROM inventory WHERE character_id = ? AND item = ? AND amount = 0',
-      [char.id, itemName]
-    );
-    say(source, `Использовано: ${ITEMS[itemName].label}.`);
+    say(source, await useItem(source, itemName));
   } catch (e) {
     console.error('[use] ошибка:', e);
     say(source, 'Ошибка сервера.');
@@ -291,6 +296,7 @@ RegisterCommand('give', async (source, args) => {
     } catch (e) {
       console.error('[give] не удалось записать в item_log:', e);
     }
+
     say(source, `Передано: ${ITEMS[itemName].label} x${amount} → ${target.first_name} ${target.last_name} (ID ${target.id}).`);
     console.log(`[give] персонаж ${me.id} -> ${target.id}: ${itemName} x${amount}`);
 
@@ -325,6 +331,13 @@ async function buildInventoryView(characterId) {
     weight: totalWeight(rows, ITEMS),
     maxWeight: MAX_WEIGHT,
   };
+}
+
+// Отправляет окну свежую раскладку и, при желании, сообщение под сеткой
+async function refreshInventory(src, message) {
+  const char = await getCharacter(src);
+  if (!char) return;
+  emitNet('rp:inv:update', src, await buildInventoryView(char.id), message ?? '');
 }
 
 // Клиент только просит открыть окно. Что показывать, решает сервер по своему источнику (source).
@@ -379,6 +392,31 @@ onNet('rp:inv:move', async (itemName, x, y) => {
   }
 });
 
+// Пункт меню «Использовать»
+onNet('rp:inv:use', async (itemName) => {
+  const src = source;
+  try {
+    if (!isKnownItem(ITEMS, itemName)) return;
+    const message = await useItem(src, itemName);
+    await refreshInventory(src, message);
+  } catch (e) {
+    console.error('[inventory] ошибка использования:', e);
+  }
+});
+
+// Пункты меню «Выбросить 1» и «Выбросить всё»
+onNet('rp:inv:drop', async (itemName, amount) => {
+  const src = source;
+  try {
+    const n = parseIntInRange(amount, 1, AMOUNT_MAX);
+    if (!isKnownItem(ITEMS, itemName) || n === null) return;
+    const message = await dropItem(src, itemName, n);
+    await refreshInventory(src, message);
+  } catch (e) {
+    console.error('[inventory] ошибка выброса:', e);
+  }
+});
+
 // ===== Предметы в мире =====
 const worldItems = new Map(); // id -> { id, item, label, amount, x, y, z }
 const lockedWorld = new Set(); // предметы, которые прямо сейчас поднимают или удаляют
@@ -412,7 +450,7 @@ onNet('rp:world:request', () => {
   emitNet('rp:world:sync', source, [...worldItems.values()]);
 });
 
-// Возвращает текст для игрока. Использоваться будет и командой /drop, и меню интерфейса.
+// Возвращает текст для игрока. Используется и командой /drop, и меню интерфейса.
 async function dropItem(src, itemName, amount) {
   const char = await getCharacter(src);
   if (!char) return 'Сначала зарегистрируйтесь: /register Имя Фамилия';
@@ -554,4 +592,5 @@ setInterval(async () => {
     console.error('[world] ошибка очистки:', e);
   }
 }, 5 * 60 * 1000);
+
 console.log('[fivem-roleplay-core] ресурс запущен');

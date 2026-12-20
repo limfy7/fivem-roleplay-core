@@ -41,7 +41,7 @@ onNet('rp:inv:data', (data) => {
   }, 3000);
 });
 
-// Сервер прислал свежую раскладку (после переноса или отказа)
+// Сервер прислал свежую раскладку (после переноса, использования, выброса или отказа)
 onNet('rp:inv:update', (data, message) => {
   if (!invOpen) return;
   SendNUIMessage({ type: 'update', data, message: message ?? '' });
@@ -58,6 +58,20 @@ on('__cfx_nui:opened', (_data, cb) => {
 RegisterNuiCallbackType('move');
 on('__cfx_nui:move', (data, cb) => {
   if (invOpen && data) emitNet('rp:inv:move', data.item, data.x, data.y);
+  cb('ok');
+});
+
+// Пункт меню «Использовать»
+RegisterNuiCallbackType('use');
+on('__cfx_nui:use', (data, cb) => {
+  if (invOpen && data) emitNet('rp:inv:use', data.item);
+  cb('ok');
+});
+
+// Пункты меню «Выбросить 1» и «Выбросить всё»
+RegisterNuiCallbackType('drop');
+on('__cfx_nui:drop', (data, cb) => {
+  if (invOpen && data) emitNet('rp:inv:drop', data.item, data.amount);
   cb('ok');
 });
 
