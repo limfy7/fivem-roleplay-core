@@ -2,6 +2,7 @@
   "name": "fivem-roleplay-core",
   "version": "0.6.0",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "test": "node --test",
     "typecheck": "tsc -p ."
