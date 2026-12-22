@@ -1,8 +1,13 @@
 {
   "name": "fivem-roleplay-core",
-  "version": "0.4.0",
+  "version": "0.6.0",
   "private": true,
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "typecheck": "tsc -p ."
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   }
 }
