@@ -1,6 +1,9 @@
 # fivem-roleplay-core
 
-![Tests](https://github.com/limfy7/fivem-roleplay-core/actions/workflows/tests.yml/badge.svg)
+![CI](https://github.com/limfy7/fivem-roleplay-core/actions/workflows/tests.yml/badge.svg)
+![License: MIT](https://img.shields.io/github/license/limfy7/fivem-roleplay-core)
+![Node.js 22](https://img.shields.io/badge/node-22-339933?logo=nodedotjs&logoColor=white)
+![FiveM Enhanced](https://img.shields.io/badge/platform-FiveM%20Enhanced-orange)
 
 Учебный проект: серверная часть GTA V RP на FiveM (Enhanced) на JavaScript.
 Цель: шаг за шагом собрать ядро RP-режима, чтобы разобраться в клиент-серверной
